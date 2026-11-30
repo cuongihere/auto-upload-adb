@@ -53,6 +53,14 @@ python -m compileall -q main.py upload_engine.py upload_history.py tap_flow.py a
 python -m unittest discover -s tests -v
 ```
 
+## Chất lượng màn hình điện thoại
+
+- Chọn máy → Profile → Chất lượng: Cao (1920/12M), Ultra (2560/25M), Native MAX (độ phân giải gốc/40M/60 FPS).
+- Codec auto dùng H.265 cho Ultra/Native MAX, H.264 cho các preset khác. Nếu H.265 thoát trong 2 giây đầu, app thử lại H.264. Có thể chọn H.264 thủ công nếu lỗi muộn hơn.
+- Tùy chỉnh cho phép max-size=0 (không giới hạn), bitrate và FPS riêng. FPS thực tế phụ thuộc thiết bị.
+- Lưu profile, dừng scrcpy đang chạy và kết nối lại để áp dụng. Ưu tiên USB khi dùng bitrate cao. Kích thước khung Windows vẫn giới hạn số pixel nhìn thấy; dùng Tách ra và phóng to nếu cần.
+- Không thay đổi luồng Auto Upload. Chất lượng video vẫn là video nén, không phải ảnh PNG lossless.
+
 ## Nhúng màn hình scrcpy vào ứng dụng (Windows)
 
 - App mở **phóng to cửa sổ (Maximized)** theo kích thước màn hình Windows.

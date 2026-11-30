@@ -148,8 +148,20 @@ QUALITY_PRESETS = {
         "no_audio": True,
     },
     "Cao": {
-        "max_size": 1280,
-        "bitrate": "6M",
+        "max_size": 1920,
+        "bitrate": "12M",
+        "max_fps": 60,
+        "no_audio": False,
+    },
+    "Ultra": {
+        "max_size": 2560,
+        "bitrate": "25M",
+        "max_fps": 60,
+        "no_audio": False,
+    },
+    "Native MAX": {
+        "max_size": 0,
+        "bitrate": "40M",
         "max_fps": 60,
         "no_audio": False,
     },
@@ -285,6 +297,7 @@ class DeviceProfile:
     max_size: int = 1024
     bitrate: str = "3M"
     max_fps: int = 30
+    video_codec: str = "auto"
     no_audio: bool = True
     stay_awake: bool = True
     turn_screen_off: bool = False
@@ -294,9 +307,11 @@ class DeviceProfile:
 
     def merged_with_quality(self) -> "DeviceProfile":
         data = asdict(self)
-        preset = QUALITY_PRESETS.get(self.quality)
-        if preset and self.quality != "Custom":
-            data.update(preset)
+        quality = normalize_quality_name(self.quality)
+        data["quality"] = quality
+        preset = QUALITY_PRESETS.get(quality)
+        if preset and quality != "Tùy chỉnh":
+            data.update({k: v for k, v in preset.items() if k != "no_audio"})
         return DeviceProfile(**data)
 
 
@@ -746,6 +761,9 @@ class ScrcpyProcessManager:
             return False
 
         p = profile.merged_with_quality()
+        codec = p.video_codec if p.video_codec in ("h264", "h265") else "h264"
+        if p.video_codec == "auto" and p.quality in ("Ultra", "Native MAX"):
+            codec = "h265"
         args = [
             scr,
             "-s",
@@ -760,6 +778,8 @@ class ScrcpyProcessManager:
             str(p.max_size),
             "--video-bit-rate",
             str(p.bitrate),
+            "--video-codec",
+            codec,
             "--max-fps",
             str(p.max_fps),
             '--keyboard=sdk',
@@ -781,15 +801,29 @@ class ScrcpyProcessManager:
 
         try:
             log_file = LOG_DIR / f"scrcpy_{serial.replace(':', '_')}_{now_stamp()}.log"
-            lf = open(log_file, "w", encoding="utf-8", errors="replace")
-            proc = subprocess.Popen(
-                args,
-                cwd=str(Path(scr).parent),
-                stdout=lf,
-                stderr=subprocess.STDOUT,
-                creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-                startupinfo=win_startupinfo(),
-            )
+            def launch(command):
+                with open(log_file, "a", encoding="utf-8", errors="replace") as lf:
+                    return subprocess.Popen(
+                        command,
+                        cwd=str(Path(scr).parent),
+                        stdout=lf,
+                        stderr=subprocess.STDOUT,
+                        creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+                        startupinfo=win_startupinfo(),
+                    )
+
+            proc = launch(args)
+            if codec == "h265":
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                else:
+                    self.log(f"{serial}: H.265 thoát khi khởi động; thử lại H.264.")
+                    codec = "h264"
+                    args[args.index("--video-codec") + 1] = codec
+                    proc = launch(args)
+            self.log(f"{serial}: video {codec}, max-size={p.max_size}, bitrate={p.bitrate}, fps tối đa={p.max_fps}")
             self.processes[serial] = proc
             self.window_titles[serial] = window_title
             self.log(f"Mở scrcpy: {window_title} | {serial}")
@@ -1021,11 +1055,16 @@ class MainWindow(QMainWindow):
         self.quality_combo = QComboBox()
         self.quality_combo.addItems(list(QUALITY_PRESETS.keys()))
         self.max_size_spin = QSpinBox()
-        self.max_size_spin.setRange(240, 4096)
+        self.max_size_spin.setRange(0, 8192)
+        self.max_size_spin.setSpecialValueText("Gốc (không giới hạn)")
+        self.video_codec_combo = QComboBox()
+        self.video_codec_combo.addItems(["auto", "h264", "h265"])
+        self.video_codec_combo.setToolTip("auto: H.265 cho Ultra/Native MAX; H.264 cho các chế độ khác.")
         self.max_size_spin.setSingleStep(80)
         self.bitrate_edit = QLineEdit()
         self.fps_spin = QSpinBox()
         self.fps_spin.setRange(1, 240)
+        self.quality_combo.currentTextChanged.connect(self.apply_quality_preset)
         self.no_audio_check = QCheckBox("Tắt audio để nhẹ máy")
         self.stay_awake_check = QCheckBox("Giữ máy thức / không ngủ khi scrcpy chạy")
         self.turn_screen_off_check = QCheckBox("Tắt màn hình điện thoại khi điều khiển")
@@ -1040,6 +1079,7 @@ class MainWindow(QMainWindow):
         form.addRow("Package mặc định", self.package_edit)
         form.addRow("Chất lượng", self.quality_combo)
         form.addRow("Max size", self.max_size_spin)
+        form.addRow("Codec video", self.video_codec_combo)
         form.addRow("Bitrate", self.bitrate_edit)
         form.addRow("FPS", self.fps_spin)
         form.addRow("", self.no_audio_check)
@@ -1330,6 +1370,16 @@ class MainWindow(QMainWindow):
             self._set_sync_toggle_checked(False)
             self.sync_status_label.setText("Dong bo TAT. May chinh da tat.")
 
+    def apply_quality_preset(self, quality: str) -> None:
+        if quality == "Tùy chỉnh":
+            return
+        preset = QUALITY_PRESETS.get(quality)
+        if preset:
+            self.max_size_spin.setValue(preset["max_size"])
+            self.bitrate_edit.setText(preset["bitrate"])
+            self.fps_spin.setValue(preset["max_fps"])
+            self.no_audio_check.setChecked(preset["no_audio"])
+
     def load_selected_profile_to_form(self) -> None:
         serial = self.current_serial()
         if not serial:
@@ -1341,7 +1391,9 @@ class MainWindow(QMainWindow):
         self.name_edit.setText(p.name)
         self.group_edit.setText(p.group)
         self.package_edit.setText(p.default_package)
-        self.quality_combo.setCurrentText(normalize_quality_name(p.quality))
+        p = p.merged_with_quality()
+        self.quality_combo.setCurrentText(p.quality)
+        self.video_codec_combo.setCurrentText(p.video_codec if p.video_codec in ("auto", "h264", "h265") else "auto")
         self.max_size_spin.setValue(int(p.max_size))
         self.bitrate_edit.setText(p.bitrate)
         self.fps_spin.setValue(int(p.max_fps))
@@ -1361,6 +1413,7 @@ class MainWindow(QMainWindow):
             max_size=int(self.max_size_spin.value()),
             bitrate=self.bitrate_edit.text().strip() or "3M",
             max_fps=int(self.fps_spin.value()),
+            video_codec=self.video_codec_combo.currentText(),
             no_audio=self.no_audio_check.isChecked(),
             stay_awake=self.stay_awake_check.isChecked(),
             turn_screen_off=self.turn_screen_off_check.isChecked(),
@@ -1385,6 +1438,7 @@ class MainWindow(QMainWindow):
                 max_size=p.max_size,
                 bitrate=p.bitrate,
                 max_fps=p.max_fps,
+                video_codec=p.video_codec,
                 no_audio=p.no_audio,
                 stay_awake=p.stay_awake,
                 turn_screen_off=p.turn_screen_off,
@@ -1487,7 +1541,8 @@ class MainWindow(QMainWindow):
         height = int(self.master_h_spin.value())
         profile.window_width = width
         profile.window_height = height
-        profile.max_size = max(int(profile.max_size), min(4096, max(width, height)))
+        if profile.max_size != 0 and profile.quality == "Tùy chỉnh":
+            profile.max_size = max(int(profile.max_size), min(8192, max(width, height)))
         x, y = self.center_position_for_window(width, height)
         title = f"MASTER - {profile.name or device.display_model} - {serial}"
 
@@ -1579,7 +1634,9 @@ class MainWindow(QMainWindow):
         if self.phone_panel.viewport.serial == serial and self.phone_panel.viewport.hwnd:
             self.append_log(f"{serial}: màn hình đã nhúng trong ứng dụng.")
             return
-        # Không ghi đè các profile đã lưu bằng form chưa được chọn hoặc chưa nhập.
+        # Chỉ lưu form nếu nó thuộc đúng máy chuẩn bị nhúng.
+        if self.current_serial() == serial:
+            self.save_current_profile_silent()
         profile = self.config.profile_for(device)
         if self.scrcpy.is_running(serial):
             process = self.scrcpy.processes[serial]
